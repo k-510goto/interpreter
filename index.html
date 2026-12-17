@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同時通訳</title>
+<style>
+  :root { --size: 28px; --bg: #11161c; --panel: #1a222b; --line: #2e3a46; --text: #f2f5f7; --sub: #9fb0bf; --accent: #5cc8b0; --error: #ff9c8a; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; height: 100dvh; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  button { min-height: 40px; padding: 0 14px; font: inherit; font-size: 14px; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+  button:hover { border-color: var(--sub); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #start { min-width: 112px; font-weight: 700; color: #0c1a17; background: var(--accent); border-color: var(--accent); }
+  #start.on { color: #2a0d07; background: var(--error); border-color: var(--error); }
+  .langs { display: flex; }
+  .langs button { border-radius: 0; }
+  .langs button + button { border-left: 0; }
+  .langs button:first-child { border-radius: 6px 0 0 6px; }
+  .langs button:last-child { border-radius: 0 6px 6px 0; }
+  .langs button[aria-pressed="true"] { color: #11161c; background: var(--text); border-color: var(--text); font-weight: 700; }
+  label { display: flex; gap: 6px; align-items: center; min-height: 40px; font-size: 14px; color: var(--sub); }
+  .gap { flex: 1; }
+  #status { padding: 6px 16px; min-height: 30px; font-size: 13px; color: var(--sub); }
+  #status.error { color: var(--error); }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 24px; }
+  .row { max-width: 1100px; margin: 0 auto; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .src { margin: 0 0 4px; font-size: calc(var(--size) * .58); line-height: 1.5; color: var(--sub); overflow-wrap: anywhere; }
+  .ja { margin: 0; font-size: var(--size); line-height: 1.5; overflow-wrap: anywhere; }
+  .row.failed .ja { font-size: 15px; color: var(--error); }
+  #live { border-bottom: 0; }
+  #live .ja { color: var(--accent); }
+  #live:not(.active) { display: none; }
+  #topic { flex: 1 1 320px; min-height: 40px; padding: 0 10px; font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  body:not([data-host="pc"]) .pc-page { display: none !important; }
+  body:not([data-mode="chrome"]) .chrome-only, body[data-mode="chrome"] .lecture-only { display: none; }
+  dialog { width: min(560px, calc(100vw - 32px)); padding: 24px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  dialog::backdrop { background: rgb(0 0 0 / .6); }
+  dialog h1 { margin: 0 0 16px; font-size: 20px; }
+  dialog label { display: block; margin-bottom: 16px; }
+  dialog input { display: block; width: 100%; min-height: 40px; margin-top: 4px; padding: 0 10px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; }
+  dialog .hint { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; }
+  @media (max-width: 600px) {
+    :root { --size: 22px; }
+    header { gap: 6px; padding: 8px 10px; }
+    header button { padding: 0 10px; }
+    #start { min-width: 84px; }
+    #topic { flex-basis: 100%; font-size: 16px; }
+    .gap { display: none; }
+    dialog { padding: 16px; }
+    dialog input { font-size: 16px; }
+    .actions { flex-wrap: wrap; }
+  }
+  #message { min-height: 20px; margin: 0 0 12px; font-size: 13px; color: var(--error); }
+</style>
+</head>
+<body data-mode="chrome">
+<header>
+  <button id="start">開始</button>
+  <div class="langs" role="group" aria-label="聞き取り方式">
+    <button data-mode="chrome" aria-pressed="true">標準</button>
+    <button data-mode="local" aria-pressed="false">講義(PC)</button>
+  </div>
+  <div class="langs chrome-only" role="group" aria-label="話されている言語">
+    <button data-lang="en-US" aria-pressed="true">英語を聞く</button>
+    <button data-lang="ja-JP" aria-pressed="false">日本語を聞く</button>
+  </div>
+  <label class="chrome-only"><input type="checkbox" id="interim" checked>話の途中でも翻訳</label>
+  <input id="topic" class="lecture-only" aria-label="講義のテーマ・用語" placeholder="講義のテーマ・用語(例:感染症の数理モデル、SIR、基本再生産数)">
+  <span class="gap"></span>
+  <button id="smaller" aria-label="文字を小さく">A−</button>
+  <button id="larger" aria-label="文字を大きく">A＋</button>
+  <button id="copy">全文コピー</button>
+  <button id="clear">消去</button>
+  <button id="open">設定</button>
+</header>
+<div id="status" role="status">「開始」を押してマイクを許可してください。Lキーで言語を切り替えられます。</div>
+<main id="main">
+  <div id="log"></div>
+  <div id="live" class="row"><p class="src"></p><p class="ja"></p></div>
+</main>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form id="form">
+    <h1 id="settings-title">接続設定</h1>
+    <label>GASのウェブアプリURL<input id="url" type="url" required placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <label>合言葉<input id="token" type="password" required autocomplete="off"></label>
+    <label>PCの接続先(スマホからPCを使う場合)<input id="pc" type="url" placeholder="https://(PC名).(…).ts.net"></label>
+    <label class="pc-page">スマホ用ページのURL<input id="page" type="url" placeholder="https://(ユーザー名).github.io/(…)/">
+      <span class="hint">保存後に「スマホ用リンクをコピー」で、スマホに設定をまとめて渡せます。リンクには合言葉が入るので、自分以外に送らないでください。</span></label>
+    <p id="message" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="link" class="pc-page">スマホ用リンクをコピー</button>
+      <button type="button" id="cancel">キャンセル</button>
+      <button id="save">接続して保存</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  // 話の途中の翻訳間隔。無料アカウントの上限(1日5,000回)を使い切らないための間引き。
+  const INTERIM_MS = 2500;
+  const RETRY_MS = 1500;
+  const $ = function (id) { return document.getElementById(id); };
+  const main = $('main'), log = $('log'), live = $('live');
+  const liveSrc = live.querySelector('.src'), liveJa = live.querySelector('.ja');
+  // Androidのcontinuousは同じ文を重複して返すため、1発話ごとに再開する。
+  // このPCで開いているか。スマホなど別の端末では、PCに届かないことがある前提で動く。
+  const isPcPage = ['localhost', '127.0.0.1'].includes(location.hostname);
+  const isAndroid = /Android/i.test(navigator.userAgent);
+
+  let config = JSON.parse(localStorage.getItem('interpreter') || 'null');
+  let mode = 'chrome';
+  let recorder = null;
+  let translator = null;    // Chrome内蔵の翻訳機能。使えないときは null
+  let translatorActive = 0; // 翻訳機能の準備が最後に進んだ時刻
+  let wakeLock = null;
+  let running = false;
+  let lang = 'en-US';
+  let recognizer = null;
+  let restartDelay = 250;
+  let notice = '';          // 標準方式に自動で切り替えたときの説明
+  let size = matchMedia('(max-width: 600px)').matches ? 22 : 28;
+  let liveText = '';
+  let utterance = 0;        // 確定のたびに増やし、古い途中訳が後から届いても捨てる
+  let interimBusy = false;
+  let interimSent = '';
+  let interimAt = 0;
+
+  function setStatus(text, isError) {
+    $('status').textContent = text;
+    $('status').classList.toggle('error', !!isError);
+  }
+
+  function listeningStatus() {
+    setStatus(notice + (lang === 'en-US' ? '英語を聞き取り中(日本語に翻訳します)' : '日本語を聞き取り中(そのまま表示します)'));
+  }
+
+  // 過去の字幕を読み返している間は、自動スクロールで引き戻さない。
+  function keepScroll(change) {
+    const atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+    change();
+    if (atEnd) main.scrollTop = main.scrollHeight;
+  }
+
+  async function translate(text, to) {
+    to = to || config;
+    if (!to) throw new Error('「設定」でGASに接続してください。');
+    // Content-Typeを指定しない(text/plainになる)。JSONを指定すると、GASが応答できない事前確認が飛ぶ。
+    const response = await fetch(to.url, {
+      method: 'POST',
+      body: JSON.stringify({ token: to.token, text: text }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json();
+    if (data.error) throw new Error(data.error);
+    return data.text;
+  }
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function commit(text, from) {
+    text = text.trim();
+    if (!text) return;
+    const row = document.createElement('div');
+    const ja = document.createElement('p');
+    row.className = 'row';
+    ja.className = 'ja';
+    if (from === 'en-US') {
+      const src = document.createElement('p');
+      src.className = 'src';
+      src.textContent = text;
+      row.appendChild(src);
+      // 確定訳が届くまでは途中訳を見せておく
+      ja.textContent = liveJa.textContent || '…';
+    } else {
+      ja.textContent = text;
+    }
+    row.appendChild(ja);
+    keepScroll(function () { log.appendChild(row); clearLive(); });
+    if (from === 'en-US') {
+      fill(row, ja, async function () {
+        const result = await translate(text);
+        keepScroll(function () { ja.textContent = result; });
+      });
+    }
+  }
+
+  // workは行を完成させる処理。1回だけ自動でやり直し、それでも失敗したら再試行ボタンを出す。
+  async function fill(row, ja, work, onFail) {
+    try {
+      await work().catch(function () { return wait(RETRY_MS).then(work); });
+    } catch (e) {
+      if (onFail) onFail(e);
+      keepScroll(function () {
+        row.classList.add('failed');
+        ja.textContent = '翻訳できませんでした。' + (e && e.message ? e.message : '') + ' ';
+        const retry = document.createElement('button');
+        retry.textContent = '再試行';
+        retry.onclick = function () {
+          row.classList.remove('failed');
+          ja.textContent = '…';
+          fill(row, ja, work, onFail);
+        };
+        ja.appendChild(retry);
+      });
+    }
+  }
+
+  function clearLive() {
+    utterance++;
+    liveText = '';
+    interimSent = '';
+    liveSrc.textContent = '';
+    liveJa.textContent = '';
+    live.classList.remove('active');
+  }
+
+  function showLive(text, from) {
+    liveText = text;
+    keepScroll(function () {
+      live.classList.toggle('active', !!text);
+      if (from === 'en-US') liveSrc.textContent = text;
+      else liveJa.textContent = text;
+    });
+  }
+
+  async function translateInterim() {
+    const text = liveText.trim();
+    if (!running || lang !== 'en-US' || !$('interim').checked) return;
+    if (interimBusy || !text || text === interimSent || Date.now() - interimAt < INTERIM_MS) return;
+    const id = utterance;
+    interimBusy = true;
+    interimSent = text;
+    interimAt = Date.now();
+    try {
+      const result = await translate(text);
+      if (id === utterance) keepScroll(function () { liveJa.textContent = result; });
+    } catch (e) {
+      // 途中訳の失敗は無視する。確定時にもう一度翻訳される。
+    } finally {
+      interimBusy = false;
+    }
+  }
+  setInterval(translateInterim, 300);
+
+  function listen() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new Recognition();
+    const from = lang;
+    const committed = {};
+    let pending = '';
+    rec.lang = from;
+    rec.continuous = !isAndroid;
+    rec.interimResults = true;
+
+    rec.onstart = listeningStatus;
+
+    rec.onresult = function (event) {
+      restartDelay = 250;
+      pending = '';
+      for (let i = 0; i < event.results.length; i++) {
+        const result = event.results[i];
+        // 音声認識が文末記号 </S> をそのまま返すことがある
+        const text = result[0].transcript.replace(/<\/?s>/gi, '');
+        if (!result.isFinal) {
+          pending += text;
+        } else if (!committed[i]) {
+          committed[i] = true;
+          commit(text, from);
+        }
+      }
+      showLive(pending, from);
+    };
+
+    rec.onerror = function (event) {
+      if (event.error === 'no-speech' || event.error === 'aborted') return;
+      if (event.error === 'network') {
+        restartDelay = Math.min(restartDelay * 2, 8000);
+        setStatus(isPcPage
+          ? 'ネットにつながっていません。「講義(PC)」ならネットなしで使えます。'
+          : '音声認識サーバーに接続できません。再接続しています。', true);
+        return;
+      }
+      const messages = {
+        'not-allowed': 'マイクを使えません。アドレスバー左のアイコンからマイクを許可し、ページを再読み込みしてください。',
+        'service-not-allowed': 'このブラウザでは音声認識が許可されていません。Chromeで開いてください。',
+        'audio-capture': 'マイクが見つかりません。接続を確認してください。'
+      };
+      stop();
+      setStatus(messages[event.error] || '音声認識エラー: ' + event.error, true);
+    };
+
+    // Chromeは無音や時間経過で認識を勝手に終えるため、停止操作があるまで再開し続ける。
+    rec.onend = function () {
+      if (pending) { commit(pending, from); pending = ''; }
+      recognizer = null;
+      if (running) setTimeout(function () { if (running && mode === 'chrome' && !recognizer) listen(); }, restartDelay);
+    };
+
+    recognizer = rec;
+    rec.start();
+  }
+
+  // ---- 講義モード: 音声を発言の切れ目で区切り、PC内のWhisperで文字にする ----
+  const RATE = 16000;
+  const FRAME = RATE / 10;      // 0.1秒
+  // minを過ぎたら0.4秒の無音で区切り、無音がなくてもmaxで区切る。
+  // 途中訳が出せない端末では、確定訳を早く見せるため短めに区切る。
+  const MIN_FRAMES = 40, MAX_FRAMES = 200, MAX_FRAMES_NO_PREVIEW = 80;
+  const PREVIEW_MS = 1200;      // 途中経過を更新する間隔
+  const SILENCE = 0.003;        // これより小さい音しかない区間は送らない
+
+  function level(frame) {
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    return Math.sqrt(sum / frame.length);
+  }
+
+  function createChunker(send, maxFrames) {
+    let frames = [], levels = [];
+    function cut(count) {
+      const part = frames.slice(0, count);
+      const loudest = Math.max.apply(null, levels.slice(0, count));
+      frames = frames.slice(count);
+      levels = levels.slice(count);
+      if (part.length >= 5 && loudest >= SILENCE) send(part);
+    }
+    return {
+      push: function (frame) {
+        frames.push(frame);
+        levels.push(level(frame));
+        const n = frames.length;
+        if (n < MIN_FRAMES) return;
+        const mean = levels.reduce(function (a, b) { return a + b; }) / n;
+        if (levels.slice(-4).every(function (v) { return v < mean * 0.35; })) { cut(n); return; }
+        if (n < maxFrames) return;
+        // 単語の途中で切れにくいよう、最後の4秒で一番静かな所を選ぶ
+        let quietest = n - 1;
+        for (let i = n - 40; i < n; i++) if (levels[i] < levels[quietest]) quietest = i;
+        cut(quietest + 1);
+      },
+      peek: function () { return frames.slice(); },
+      flush: function () { if (frames.length) cut(frames.length); }
+    };
+  }
+
+  // PCの画面では16ビットのまま、スマホでは通信量を抑えるため8ビット(μ-law)で送る。
+  function encodeAudio(frames) {
+    const total = frames.length * FRAME;
+    const pcm = new Int16Array(total), mulaw = new Uint8Array(total);
+    let at = 0;
+    frames.forEach(function (frame) {
+      for (let i = 0; i < frame.length; i++, at++) {
+        const value = Math.max(-1, Math.min(1, frame[i])) * 32767;
+        pcm[at] = value;
+        const size = Math.min(Math.abs(pcm[at]), 32635) + 132;
+        const exponent = 24 - Math.clz32(size);
+        mulaw[at] = ~((value < 0 ? 128 : 0) | exponent << 4 | size >> exponent + 3 & 15);
+      }
+    });
+    const bytes = isPcPage ? new Uint8Array(pcm.buffer) : mulaw;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return { audio: btoa(binary), codec: isPcPage ? 'pcm' : 'mulaw' };
+  }
+
+  // PC自身が配信した画面なら同じ接続先、別の場所に置いた画面なら設定したPCの接続先を使う。
+  function pcBase() {
+    if (isPcPage || location.hostname.endsWith('.ts.net')) return '';
+    return config && config.pc ? config.pc.replace(/\/+$/, '') : null;
+  }
+
+  function unreachable(message) {
+    const error = new Error(message);
+    error.unreachable = true;
+    return error;
+  }
+
+  async function callPc(path, body, timeout) {
+    const base = pcBase();
+    if (base === null) throw unreachable('PCの接続先が設定されていません。');
+    let data;
+    try {
+      const response = await fetch(base + path, {
+        method: 'POST',
+        body: JSON.stringify(Object.assign({ token: config && config.pcToken }, body)),
+        signal: AbortSignal.timeout(timeout)
+      });
+      data = await response.json();
+    } catch (e) {
+      throw unreachable(isPcPage
+        ? '音声認識サーバーにつながりません。前の黒い画面を閉じて、start.bat を起動し直してください。'
+        : 'PCにつながりません。');
+    }
+    if (data.error && path === '/transcribe') throw new Error(data.error);
+    return data;
+  }
+
+  function transcribe(frames) {
+    return callPc('/transcribe', Object.assign({ topic: $('topic').value.trim() }, encodeAudio(frames)), isPcPage ? 60000 : 12000);
+  }
+
+  // 「開始」のクリック直後に呼ぶ。翻訳データの初回取得にはクリック操作が必要なため。
+  async function prepareTranslator() {
+    if (translator || !('Translator' in self)) return;
+    try {
+      const pair = { sourceLanguage: 'en', targetLanguage: 'ja' };
+      // ネットなしでは、取得済みの翻訳データだけが使える
+      if (!navigator.onLine && await Translator.availability(pair) !== 'available') return;
+      translator = await Translator.create({
+        sourceLanguage: 'en', targetLanguage: 'ja',
+        monitor: function (m) {
+          m.addEventListener('downloadprogress', function (e) {
+            translatorActive = Date.now();
+            setStatus('翻訳データを取得しています… ' + Math.round(e.loaded * 100) + '%');
+          });
+        }
+      });
+    } catch (e) {
+      translator = null;        // GASの翻訳で代用する
+    }
+  }
+
+  // 機能があると示しながら応答しないブラウザがあるため、5秒進展がなければ待つのをやめる。
+  async function waitForTranslator(ready) {
+    let done = false;
+    ready.then(function () { done = true; });
+    while (!done && Date.now() - translatorActive < 5000) await wait(100);
+  }
+
+  async function prepareLocal() {
+    translatorActive = Date.now();
+    const ready = prepareTranslator();
+    for (;;) {
+      const state = await callPc('/status', {}, 6000);
+      if (state.device) break;
+      if (state.error) throw new Error(state.error);
+      setStatus('音声認識を準備しています…');
+      await wait(500);
+    }
+    await waitForTranslator(ready);
+    if (!translator && !config) {
+      throw new Error('翻訳機能が使えません。Chromeで開くか、「設定」でGASに接続してください。');
+    }
+  }
+
+  // スマホでPCに届かないときは、スマホだけで動く標準方式に切り替えて続ける。
+  function fallBack() {
+    setMode('chrome', true);
+    start();
+    if (running) notice = 'PCにつながらないため、スマホだけで聞き取っています。';
+  }
+
+  function sendChunk(frames) {
+    const row = document.createElement('div');
+    const src = document.createElement('p');
+    const ja = document.createElement('p');
+    row.className = 'row';
+    src.className = 'src';
+    ja.className = 'ja';
+    // 確定するまでは途中経過を見せておく
+    src.textContent = liveSrc.textContent || '文字に起こしています';
+    ja.textContent = liveJa.textContent || '…';
+    row.append(src, ja);
+    keepScroll(function () { log.appendChild(row); clearLive(); });
+    fill(row, ja, async function () {
+      const result = await transcribe(frames);
+      if (!result.source) { row.remove(); return; }
+      if (result.lang === 'ja') {
+        keepScroll(function () { src.remove(); ja.textContent = result.source; });
+        return;
+      }
+      keepScroll(function () { src.textContent = result.source; });
+      const text = await (translator ? translator.translate(result.source) : translate(result.source));
+      keepScroll(function () { ja.textContent = text; });
+    }, function (e) {
+      if (e.unreachable && !isPcPage && running && mode === 'local') fallBack();
+    });
+  }
+
+  // 途中経過。音声を何度も送るので、通信量のかからないPCの画面だけで行う。
+  async function preview(session, chunker) {
+    while (recorder === session) {
+      await wait(PREVIEW_MS);
+      const frames = chunker.peek();
+      if (recorder !== session || frames.length < 10 || Math.max.apply(null, frames.map(level)) < SILENCE) continue;
+      const id = utterance;
+      try {
+        const result = await transcribe(frames);
+        const ja = result.lang === 'ja' ? result.source
+          : result.source && translator ? await translator.translate(result.source) : '';
+        if (id !== utterance || recorder !== session || !result.source) continue;
+        keepScroll(function () {
+          live.classList.add('active');
+          liveSrc.textContent = result.lang === 'ja' ? '' : result.source;
+          liveJa.textContent = ja;
+        });
+      } catch (e) {
+        // 途中経過の失敗は無視する。確定時にもう一度処理される。
+      }
+    }
+  }
+
+  const WORKLET = 'registerProcessor("tap", class extends AudioWorkletProcessor {' +
+    'constructor() { super(); this.buf = new Float32Array(' + FRAME + '); this.n = 0; }' +
+    'process(inputs) { const ch = inputs[0][0]; if (ch) for (const v of ch) { this.buf[this.n++] = v;' +
+    'if (this.n === this.buf.length) { this.port.postMessage(this.buf.slice()); this.n = 0; } } return true; } });';
+
+  async function record() {
+    const session = { close: function () {} };
+    recorder = session;
+    let stream;
+    // iPhoneでは、ボタンを押した直後に作らないと音を扱えない
+    const context = new AudioContext({ sampleRate: RATE });
+    context.resume();
+    try {
+      await prepareLocal();
+    } catch (e) {
+      context.close();
+      if (recorder !== session) return;
+      if (e.unreachable && !isPcPage && pcBase() !== null) { fallBack(); return; }
+      stop();
+      setStatus(e.message, true);
+      return;
+    }
+    if (recorder !== session) { context.close(); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        // 離れた話し手の声を削らないよう、通話向けの加工は切り、音量の自動調整だけ使う
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+      });
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
+      await context.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      await context.resume();
+    } catch (e) {
+      if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+      context.close();
+      if (recorder !== session) return;
+      stop();
+      setStatus(e.name === 'NotAllowedError'
+        ? 'マイクを使えません。アドレスバー左のアイコンからマイクを許可し、もう一度「開始」を押してください。'
+        : 'マイクを開始できません。接続を確認してください。(' + e.message + ')', true);
+      return;
+    }
+    const chunker = createChunker(sendChunk, isPcPage ? MAX_FRAMES : MAX_FRAMES_NO_PREVIEW);
+    const tap = new AudioWorkletNode(context, 'tap');
+    tap.port.onmessage = function (event) { chunker.push(event.data); };
+    context.createMediaStreamSource(stream).connect(tap).connect(context.destination);
+    session.close = function () {
+      tap.port.onmessage = null;
+      stream.getTracks().forEach(function (t) { t.onended = null; t.stop(); });
+      context.close();
+      chunker.flush();
+      clearLive();
+    };
+    // 準備中に停止が押されていた場合
+    if (recorder !== session) { session.close(); return; }
+    stream.getTracks()[0].onended = function () {
+      stop();
+      setStatus('マイクの接続が切れました。', true);
+    };
+    setStatus(isPcPage
+      ? '講義を聞き取り中(英語・日本語を自動判定。緑の字幕は途中経過です)'
+      : 'PCで講義を聞き取り中(英語・日本語を自動判定。画面を開いたままにしてください)');
+    if (isPcPage) preview(session, chunker);
+  }
+
+  // 使用中に画面が消えると、スマホではマイクも止まる。
+  async function keepAwake() {
+    if (!running || wakeLock || !navigator.wakeLock || document.hidden) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!running) { lock.release(); return; }
+      wakeLock = lock;
+      lock.onrelease = function () { wakeLock = null; };
+    } catch (e) {
+      // 省電力モードなどで拒否されても、聞き取りは続けられる
+    }
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+
+  function setMode(next, temporary) {
+    if (next === mode) return;
+    if (running) stop();
+    mode = next;
+    document.body.dataset.mode = mode;
+    document.querySelectorAll('[data-mode][aria-pressed]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    });
+    if (!temporary) localStorage.setItem('interpreter-mode', mode);
+    setStatus(mode !== 'chrome'
+      ? '講義のテーマや用語を入力して「開始」を押してください。'
+      : '「開始」を押してください。Lキーで言語を切り替えられます。');
+  }
+
+  function start() {
+    if (mode === 'chrome' && !(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+      setStatus('このブラウザは音声認識に対応していません。Chromeで開いてください。', true);
+      return;
+    }
+    if (!config && (!isPcPage || (mode === 'chrome' && lang === 'en-US'))) { openSettings(); return; }
+    running = true;
+    notice = '';
+    keepAwake();
+    restartDelay = 250;
+    $('start').textContent = '停止';
+    $('start').classList.add('on');
+    setStatus('マイクを準備しています…');
+    if (mode !== 'chrome') record();
+    else if (!recognizer) listen();
+  }
+
+  function stop() {
+    running = false;
+    if (wakeLock) wakeLock.release();
+    $('start').textContent = '開始';
+    $('start').classList.remove('on');
+    setStatus('停止しました。');
+    if (recognizer) recognizer.stop();
+    if (recorder) {
+      const session = recorder;
+      recorder = null;
+      session.close();
+    }
+  }
+
+  function setLang(next) {
+    if (next === lang) return;
+    lang = next;
+    document.querySelectorAll('[data-lang]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.lang === lang));
+    });
+    // 停止すると onend が新しい言語で聞き取りを再開する
+    if (recognizer) recognizer.stop();
+  }
+
+  function resize(step) {
+    size = Math.min(64, Math.max(16, size + step));
+    document.documentElement.style.setProperty('--size', size + 'px');
+  }
+
+  async function copyAll() {
+    const text = Array.from(log.children).map(function (row) {
+      return Array.from(row.querySelectorAll('p')).map(function (p) {
+        return p.firstChild ? p.firstChild.textContent : '';
+      }).join('\n');
+    }).join('\n\n');
+    if (!text) { setStatus('コピーする字幕がありません。'); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('全文をコピーしました。');
+    } catch (e) {
+      setStatus('コピーできませんでした。', true);
+    }
+  }
+
+  function openSettings() {
+    ['url', 'token', 'pc', 'page'].forEach(function (key) { $(key).value = config && config[key] || ''; });
+    $('message').textContent = '';
+    $('settings').showModal();
+  }
+
+  async function saveSettings(event) {
+    event.preventDefault();
+    const next = Object.assign({}, config);
+    ['url', 'token', 'pc', 'page'].forEach(function (key) { next[key] = $(key).value.trim(); });
+    $('save').disabled = true;
+    $('message').textContent = '';
+    try {
+      await translate('Hello', next);
+      saveConfig(next);
+      $('settings').close();
+      setStatus('接続設定を保存しました。「開始」を押してください。');
+    } catch (e) {
+      $('message').textContent = 'GASに接続できませんでした。URL、合言葉、デプロイのアクセス権(全員)を確認してください。(' + e.message + ')';
+    } finally {
+      $('save').disabled = false;
+    }
+  }
+
+  function saveConfig(next) {
+    config = next;
+    localStorage.setItem('interpreter', JSON.stringify(next));
+  }
+
+  // 長い合言葉をスマホで打たずに済むよう、設定一式をリンクの#以降に入れる(#以降はサーバーに送られない)。
+  async function copyLink() {
+    const base = config && (config.page || config.pc);
+    if (!base) { $('message').textContent = '先に「スマホ用ページのURL」か「PCの接続先」を保存してください。'; return; }
+    try {
+      const state = await callPc('/status', {}, 6000);
+      const setup = { url: config.url, token: config.token, pc: config.pc, pcToken: state.token };
+      await navigator.clipboard.writeText(base.replace(/#.*$/, '') + '#setup=' + encodeURIComponent(JSON.stringify(setup)));
+      $('message').textContent = 'コピーしました。自分のスマホに送って、Chromeで開いてください。';
+    } catch (e) {
+      $('message').textContent = 'リンクを作れませんでした。' + e.message;
+    }
+  }
+
+  function readSetupLink() {
+    if (!location.hash.startsWith('#setup=')) return;
+    let next;
+    try {
+      next = JSON.parse(decodeURIComponent(location.hash.slice(7)));
+      // 他人が作ったリンクで、字幕や音声を別の場所へ送らされないようにする
+      if (new URL(next.url).origin !== 'https://script.google.com') throw new Error();
+      if (next.pc && !/^https:\/\/[a-z0-9.-]+\.ts\.net\/?$/i.test(next.pc)) throw new Error();
+    } catch (e) {
+      next = null;
+    }
+    window.history.replaceState(null, '', location.pathname + location.search);
+    if (!next) { setStatus('スマホ用リンクが正しくありません。PCで作り直してください。', true); return; }
+    if (!confirm('自分のPCで作ったリンクですか?\n字幕と音声の送り先を次に設定します。\n\n翻訳: ' + next.url + '\nPC: ' + (next.pc || 'なし'))) return;
+    saveConfig({ url: next.url, token: next.token, pc: next.pc, pcToken: next.pcToken });
+    if (next.pc) setMode('local');
+    setStatus('設定しました。「開始」を押してください。');
+  }
+
+  $('start').onclick = function () { running ? stop() : start(); };
+  document.querySelectorAll('[data-lang]').forEach(function (b) {
+    b.onclick = function () { setLang(b.dataset.lang); };
+  });
+  $('smaller').onclick = function () { resize(-4); };
+  $('larger').onclick = function () { resize(4); };
+  $('copy').onclick = copyAll;
+  $('clear').onclick = function () {
+    if (log.children.length && confirm('字幕をすべて消去しますか?')) { log.textContent = ''; }
+  };
+  $('open').onclick = openSettings;
+  $('cancel').onclick = function () { $('settings').close(); };
+  $('form').onsubmit = saveSettings;
+  $('link').onclick = copyLink;
+  document.querySelectorAll('button[data-mode]').forEach(function (b) {
+    b.onclick = function () { setMode(b.dataset.mode); };
+  });
+  $('topic').value = localStorage.getItem('interpreter-topic') || '';
+  $('topic').onchange = function () { localStorage.setItem('interpreter-topic', $('topic').value); };
+  document.body.dataset.host = isPcPage ? 'pc' : 'remote';
+  if ((localStorage.getItem('interpreter-mode') || (isPcPage ? 'local' : 'chrome')) === 'local') setMode('local');
+  readSetupLink();
+  document.addEventListener('keydown', function (e) {
+    if ($('settings').open || mode !== 'chrome' || e.target.id === 'topic') return;
+    if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+      setLang(lang === 'en-US' ? 'ja-JP' : 'en-US');
+    }
+  });
+})();
+</script>
+</body>
+</html>
